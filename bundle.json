@@ -1,0 +1,4 @@
+{
+  "edgeworker-version": "0.0.0",
+  "description": "Edge authentication: SAML 2.0 + OpenID Connect, multi-tenant (onClientRequest gate + responseProvider endpoints)"
+}

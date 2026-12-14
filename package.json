@@ -1,0 +1,18 @@
+{
+  "name": "edge-auth",
+  "version": "1.1.0",
+  "license": "Apache-2.0",
+  "description": "SAML 2.0 + OpenID Connect authentication on Akamai EdgeWorkers (multi-tenant)",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --import ./test/setup/register.mjs --test 'test/**/*.test.mjs'",
+    "build": "node scripts/build.mjs",
+    "idp:import": "node scripts/idp-from-metadata.mjs"
+  },
+  "devDependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "lru-cache": "^11.5.4",
+    "xml-crypto": "^6.4.0"
+  }
+}

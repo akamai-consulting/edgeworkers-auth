@@ -1,0 +1,10 @@
+node_modules/
+dist/
+
+# EdgeKV access tokens are credentials: never commit them (see src/edgekv_tokens.example.js)
+src/edgekv_tokens.js
+
+# Local tooling and OS files
+.claude/
+.DS_Store
+*.log
