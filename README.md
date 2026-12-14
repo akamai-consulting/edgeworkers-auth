@@ -1,4 +1,4 @@
-# Edge Authentication for Akamai EdgeWorkers
+# Edge Authentication with Akamai EdgeWorkers
 
 SAML 2.0 and OpenID Connect (OIDC) single sign-on, enforced at the Akamai edge. Unauthenticated
 requests are redirected to your identity provider (IdP) and never reach your origin. After sign-in,
@@ -10,6 +10,8 @@ the EdgeWorker forwards the verified identity to your origin as request headers.
 * Sessions are HMAC-signed cookies, so there is no session store to run.
 * The SAML parser is strict and defends against signature wrapping. OIDC uses `state`, `nonce` and PKCE. An
   optional replay cache and fail-closed configuration are described under [Security](#security).
+
+![Overview: the browser's request is checked at the Akamai edge. Without a session it is redirected to the IdP and returns with a signed response. With a valid session it is forwarded to the origin with identity headers. OIDC code flow also makes a back-channel call to the IdP through an Akamai-served proxy.](docs/img/overview.svg)
 
 ---
 
@@ -486,7 +488,7 @@ silently weaken a tenant. The same applies to unknown top-level fields. Use `des
 
 ### Identity headers
 
-Origins receive one header for the user, plus one header for each mapped attribute or claim. The defaults are in
+Origins receive one header for the user and one for each mapped attribute or claim. The defaults live in
 `src/config.js`:
 
 ```js
@@ -500,26 +502,26 @@ headers: {
 },
 ```
 
-A tenant can replace the user header and the attribute map with its own `headers` object. `attributes` replaces the
-global map rather than merging with it, and `"user": ""` turns the user header off:
+A tenant can supply its own `headers` object. Its `attributes` map replaces the global one instead of merging with
+it, and `"user": ""` turns the user header off:
 
 ```json
 { "headers": { "user": "X-Auth-Id", "attributes": { "mail": "X-Auth-Mail", "memberOf": "X-Auth-Roles" } } }
 ```
 
-Every configured header name must start with one of `headers.stripPrefixes`. On every request, whether or not the
-path is protected, the edge removes all request headers that start with a strip prefix before it sets the real
-ones, so a client can't spoof them. With the default, anything named `X-Auth-*` is removed. If you change the
-prefix, change it for every tenant.
+Every configured header name must start with one of `headers.stripPrefixes`. Before it sets the real headers, the
+edge removes every request header with a strip prefix, on protected and unprotected paths alike, so a client can't
+spoof them. With the default prefix that removes anything named `X-Auth-*`. If you change the prefix, change it
+for every tenant.
 
-The mapped headers are resolved at login and kept in the signed session cookie (capped at about 3.8 KB), so keep
-the list short. Multi-valued values are comma-joined. Any value containing characters other than
-`[A-Za-z0-9 ._@+=:/-]` is percent-encoded, so origins can safely `decodeURIComponent` each element.
+The edge resolves the mapped headers at login and stores them in the signed session cookie (about 3.8 KB at most),
+so keep the list short. Multiple values are comma-joined. A value with any character outside
+`[A-Za-z0-9 ._@+=:/-]` is percent-encoded, so origins can `decodeURIComponent` each element.
 
 ### Authorization rules
 
-By default any user the IdP authenticates is let in. A tenant can add an `authorization` object to narrow that.
-Every rule you configure must pass, and a user who fails gets a 403 and no session:
+By default the edge accepts any user the IdP authenticates. A tenant can add an `authorization` object to narrow
+that. Every rule you configure must pass. A user who fails gets a 403 and no session:
 
 ```json
 {
@@ -538,14 +540,14 @@ Every rule you configure must pass, and a user who fails gets a 403 and no sessi
 | `requireEmailVerified` | OIDC only. Requires `email_verified` to be true |
 | `requireClaims` | Map of attribute or claim name to a list of accepted values. The user needs at least one value for each name. Comparison is case-sensitive |
 
-Rejections are logged without the user's values. Invalid rules (empty lists, unknown keys, `requireEmailVerified`
-on a SAML tenant) are rejected with a 500, so a typo can't leave a tenant open.
+Log lines for rejections name the rule and leave out the user's values. Invalid rules (empty lists, unknown keys,
+`requireEmailVerified` on a SAML tenant) return a 500, so a typo can't leave a tenant open.
 
 ### Runtime settings
 
-Each of these defaults to the value in `src/config.js`, and can be overridden per property, hostname or path with a
-Property Manager variable, with no rebuild. Unset variables change nothing. An invalid value is refused with a 500
-instead of being ignored.
+Each setting defaults to its value in `src/config.js`. A Property Manager variable overrides it per property,
+hostname or path, with no rebuild. Unset variables change nothing. An invalid value returns a 500 instead of being
+ignored.
 
 | Variable | Overrides | Notes |
 |---|---|---|
@@ -561,26 +563,27 @@ instead of being ignored.
 | `AUTH_STATUS_PATHS` | `unauthenticated.statusPaths` | Comma-separated path prefixes |
 | `AUTH_CORS_PREFLIGHT` | `unauthenticated.corsPreflight` | |
 
-The default cookie names start with `__Host-`, which browsers only accept with `Secure`, `Path=/` and no `Domain`.
-A custom name with a `Domain` or a `Path` other than `/` can't keep that prefix, so choose a name without it, and
-the request is refused if you combine them.
+The default cookie names start with `__Host-`, and browsers only accept that prefix with `Secure`, `Path=/` and no
+`Domain`. If you set a `Domain` or a `Path` other than `/`, pick names without the prefix. The edge refuses the
+request if you combine them.
 
-A cookie `Domain` alone does not give single sign-on across subdomains. Sessions are bound to the site's base URL,
-so each host still signs in on its own.
+Setting a cookie `Domain` does not give single sign-on across subdomains. Sessions are bound to the site's base
+URL, so each host still signs in on its own.
 
 #### Rotating the session secret
 
-Changing `AUTH_SESSION_SECRET` signs everyone out. To avoid that:
+Replacing `AUTH_SESSION_SECRET` signs everyone out. To rotate without that:
 
 1. Set `AUTH_SESSION_SECRET_PREVIOUS` to the current secret, and `AUTH_SESSION_SECRET` to a new one (at least 32
-   characters). Activate. New logins are signed with the new secret, and existing sessions and in-flight logins
-   keep working.
-2. After the longest session lifetime (`sessionTtlSeconds`, 8 hours by default) remove the `PREVIOUS` variable.
+   characters). Activate. New logins use the new secret, and existing sessions and in-flight logins keep
+   working.
+2. Once the longest session lifetime has passed (`sessionTtlSeconds`, 8 hours by default), remove the `PREVIOUS`
+   variable.
 
 #### Unauthenticated requests
 
-By default a request without a valid session gets a redirect to the IdP if it is a GET or HEAD, and a 401 for any
-other method. Options:
+By default, a GET or HEAD request without a valid session is redirected to the IdP, and any other method gets a
+401. You can change that:
 
 | Setting | Values | Effect |
 |---|---|---|
@@ -589,9 +592,8 @@ other method. Options:
 | `jsonRequests` | `redirect` (default), `status` | With `status`, requests that send `Accept: application/json` (listed before `text/html`) or `X-Requested-With: XMLHttpRequest` get 401 |
 | `corsPreflight` | `deny` (default), `pass` | With `pass`, a CORS preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) goes to the origin unauthenticated, with no identity headers |
 
-Browsers send preflights without cookies, so a single-page app on a protected API needs `corsPreflight=pass`
-(the origin answers the preflight). The default keeps the guarantee that no unauthenticated request reaches the
-origin.
+Browsers send preflights without cookies, so a single-page app calling a protected API needs `corsPreflight=pass`,
+with the origin answering the preflight. The default ensures no unauthenticated request reaches the origin.
 
 ### Global settings (`src/config.js`)
 
@@ -788,7 +790,7 @@ Measured on the Dynamic Compute tier (200) on staging with real SAML responses. 
 * Sessions are per hostname (`__Host-` cookies), so subdomains don't share one. Each host signs in on its own,
   and the IdP's own session usually makes that seamless.
 * A browser can have one login in flight, and each hostname uses one tenant, because the auth endpoints are per host.
-* Authorization is limited to the per-tenant rules on email domain and claims. There are no per-resource decisions.
+* Authorization covers only the per-tenant email-domain and claim rules. The edge makes no per-resource decisions.
 * Changing the IdP inside an EdgeKV item doesn't invalidate existing sessions, because sessions are bound to the
   reference. Point the tenant at a new item, or rotate the session secret, to force a re-login.
 
